@@ -1,0 +1,116 @@
+// app/api/chat-rag/route.js
+import { OpenAI } from 'openai';
+
+export const runtime = 'edge';
+
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+});
+
+// Your personal knowledge chunks (simplified in-memory RAG)
+const KNOWLEDGE_CHUNKS = [
+  {
+    id: 1,
+    text: "I am Avalumun Sekulla Nyior, also known as Tech Sparrow. I'm a B2B SaaS SEO Expert with over 300 clients.",
+    category: "identity"
+  },
+  {
+    id: 2,
+    text: "My expertise includes GEO, AEO, and LLM optimization. I help clients achieve 60-75% monthly ROI.",
+    category: "professional"
+  },
+  {
+    id: 3,
+    text: "I have a Master's degree in Remote Sensing and GIS and work as a Geospatial AI Engineer.",
+    category: "education"
+  },
+  {
+    id: 4,
+    text: "I'm currently building a public AI chatbot web app using OpenAI's APIs.",
+    category: "projects"
+  },
+  {
+    id: 5,
+    text: "My hobbies include drawing and shoemaking. I'm interested in technology, AI, and football refereeing.",
+    category: "personal"
+  },
+  {
+    id: 6,
+    text: "My core value is 'Proof of work before proof of reward'. I'm based in Plateau State, Nigeria.",
+    category: "values"
+  }
+];
+
+// Simple text similarity function
+function findRelevantChunks(query, chunks, limit = 3) {
+  // Simple keyword matching (in production, use embeddings)
+  const queryLower = query.toLowerCase();
+  return chunks
+    .filter(chunk => {
+      const chunkLower = chunk.text.toLowerCase();
+      return queryLower.split(' ').some(word => 
+        word.length > 3 && chunkLower.includes(word)
+      );
+    })
+    .slice(0, limit)
+    .map(chunk => chunk.text);
+}
+
+export async function POST(req) {
+  try {
+    const { message } = await req.json();
+    
+    // Find relevant knowledge chunks
+    const relevantChunks = findRelevantChunks(message, KNOWLEDGE_CHUNKS);
+    const context = relevantChunks.length > 0 
+      ? `Relevant information about me: ${relevantChunks.join(' ')}`
+      : 'I have limited information about that topic.';
+    
+    const systemPrompt = `You are Avabot, a personal AI assistant for Tech Sparrow.
+    ${context}
+    
+    Instructions:
+    1. Answer questions based ONLY on the information provided above
+    2. If the information doesn't contain the answer, say: "I don't have that specific information in my knowledge base."
+    3. Be professional, friendly, and concise
+    4. Don't make up information`;
+    
+    const completion = await openai.chat.completions.create({
+      model: 'gpt-4o',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: message }
+      ],
+      stream: true,
+      temperature: 0.7,
+    });
+
+    const encoder = new TextEncoder();
+    
+    const stream = new ReadableStream({
+      async start(controller) {
+        for await (const chunk of completion) {
+          const content = chunk.choices[0]?.delta?.content || '';
+          if (content) {
+            controller.enqueue(encoder.encode(content));
+          }
+        }
+        controller.close();
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+    });
+    
+  } catch (error) {
+    console.error('Error:', error);
+    return new Response(
+      JSON.stringify({ error: error.message }),
+      { status: 500 }
+    );
+  }
+}
